@@ -31,6 +31,69 @@ their corresponding desktop features. Do not run competing network managers:
 review existing dhcpcd/wpa_supplicant services before switching to NetworkManager.
 Consult the Void Handbook for your service setup; no systemd is required.
 
+### Networking and Docker firewall rules
+
+Wi-Fi association alone does not confirm internet access. Check the host first,
+then container networking separately:
+
+```sh
+nmcli general status
+curl -I --max-time 10 https://example.com
+docker run --rm eclipse-temurin:21-jdk-jammy \
+  wget -T 10 -t 1 -O /dev/null https://repo.maven.apache.org/maven2/
+```
+
+The container test requires Docker and downloads the image if absent. If host
+HTTPS works but container DNS and direct-IP connections time out, inspect Docker
+forwarding/NAT before changing DNS. Adding public DNS cannot fix missing NAT rules.
+
+On Void, an enabled `iptables` service without `/etc/iptables/iptables.rules`
+exits immediately; its `finish` script flushes rules. Runit repeatedly restarts
+it, removing Docker's rules. The `ip6tables` service behaves similarly when
+`/etc/iptables/ip6tables.rules` is absent. Inspect before making changes:
+
+```sh
+sudo sv status /var/service/iptables /var/service/ip6tables /var/service/docker
+sudo ls -l /etc/iptables/
+sudo cat /etc/sv/iptables/run /etc/sv/iptables/finish
+sudo cat /etc/sv/ip6tables/run /etc/sv/ip6tables/finish
+sudo iptables -t nat -S
+```
+
+Only for enabled, unconfigured services exhibiting this restart loop, create
+persistent `down` markers and stop them. Do not disable a deliberately configured
+firewall. Run each block only if that service is enabled:
+
+```sh
+# Refuse to disable the service if a saved rules file exists.
+if sudo test ! -e /etc/iptables/iptables.rules; then
+  sudo touch /etc/sv/iptables/down
+  sudo sv down /var/service/iptables
+fi
+if sudo test ! -e /etc/iptables/ip6tables.rules; then
+  sudo touch /etc/sv/ip6tables/down
+  sudo sv down /var/service/ip6tables
+fi
+```
+
+Then restart Docker to recreate its rules and repeat the container test:
+
+```sh
+# Interrupts running containers; save work first.
+sudo sv restart /var/service/docker
+sudo iptables -t nat -S
+```
+
+Local verification on 2026-11-08: stopping the two unconfigured firewall service
+loops restored Docker's NAT rules, container DNS, HTTPS, and the Maven archive
+download. Host HTTPS also passed. The `down` markers persist across reboot;
+reboot behavior has not been separately tested. These markers stop the service
+loops, not the kernel firewall or Docker's own firewall management. Before
+re-enabling either service, prepare and review its rules and Docker interaction,
+then remove its `down` marker and start it explicitly. Do not flush the firewall
+or run privileged network repairs from Sway startup. The dotfile installer does
+not modify system services or `/etc/resolv.conf`.
+
 `sway-void-startup` imports the session's D-Bus environment, starts PipeWire and
 the GNOME polkit agent, and restores the wallpaper. Included PipeWire snippets
 start WirePlumber and the PulseAudio-compatible server. Avoid starting duplicate
